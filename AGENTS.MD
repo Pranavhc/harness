@@ -8,7 +8,7 @@ Read this file
 __init__.py: python module imports initialization.
 harness.py: driver code of the harness.
 agent.py: this is where actual tool calls happen.
-tools.py: factory code to create new tool definations.
+tools.py: factory code to create new tool definitions.
 coding.py: All tool definitions live here.
 guardrails.py: guardrails for the agent
 .gitignore: lists the files that you are not allowed to read
