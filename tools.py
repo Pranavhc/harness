@@ -14,5 +14,9 @@ def tool(name, description, fields, run):
 
 
 def run_tool(tools, name, input):
-    found = next(tool for tool in tools if tool['definition']['name'] == name)
+    try:
+        found = next(tool for tool in tools if tool['definition']['name'] == name)
+    except StopIteration:
+        raise ValueError(f"Unknown tool: '{name}'. Available tools: "
+                         f"{', '.join(t['definition']['name'] for t in tools)}")
     return found['run'](**input)
