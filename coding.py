@@ -20,7 +20,7 @@ def _list_files(path):
 
 def _read_file(file_path):
     try:
-        with open(file_path, 'r') as f:
+        with open(file_path, 'r', encoding='utf-8') as f:
             return f.read()
     except FileNotFoundError:
         return f"Error: File '{file_path}' not found."
@@ -30,21 +30,23 @@ def _read_file(file_path):
 
 def _write_file(file_path, content):
     try:
-        with open(file_path, 'w') as f:
+        with open(file_path, 'w', encoding='utf-8') as f:
             f.write(content)
         return f"File written successfully: {file_path}"
+    except FileNotFoundError:
+        return f"Error: directory for '{file_path}' does not exist."
     except PermissionError:
         return f"Error: Permission denied for '{file_path}'."
 
 
 def _edit_file(file_path, old_content, new_content):
     try:
-        with open(file_path, 'r') as f:
+        with open(file_path, 'r', encoding='utf-8') as f:
             text = f.read()
         if old_content not in text:
             return f"Error: old_content not found in '{file_path}'."
-        updated = text.replace(old_content, new_content)
-        with open(file_path, 'w') as f:
+        updated = text.replace(old_content, new_content, 1)
+        with open(file_path, 'w', encoding='utf-8') as f:
             f.write(updated)
         return f"File edited successfully: {file_path}"
     except FileNotFoundError:
@@ -54,13 +56,19 @@ def _edit_file(file_path, old_content, new_content):
 
 
 def _powershell_command(command):
-    result = subprocess.run(
-        ["powershell", "-Command", command],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    return result.stdout if result.stdout else result.stderr
+    try:
+        result = subprocess.run(
+            ["powershell", "-Command", command],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        return "Error: command timed out after 60 seconds."
+    streams = [s for s in (result.stdout, result.stderr) if s]
+    output = "\n".join(streams) or "(no output)"
+    return f"{output}\n[exit code: {result.returncode}]"
 
 
 TOOLS = [
