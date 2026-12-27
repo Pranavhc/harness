@@ -1,13 +1,23 @@
+import os
+import dotenv; dotenv.load_dotenv() # type: ignore
 import json
+
 from anthropic import Anthropic # type: ignore
 from anthropic.types import MessageParam, ToolResultBlockParam, ContentBlock # type: ignore
+
 from tools import run_tool
 from coding import TOOLS
-
+from context import CONTEX, fit
 from guardrails import gate, confirm, budget
 
-client = Anthropic(base_url="http://localhost:11434", api_key="ollama")
-MODEL = "qwen3.5:9b"
+Models = {"qwen3:1.7b": "local", "qwen3.5:9b": "local", "hf/zai-org/glm-5.3-flash:wafer": "cloud"}
+MODEL = "hf/zai-org/glm-5.3-flash:wafer"  # switch models
+
+provider = Models[MODEL]
+api_key = "ollama" if provider == "local" else os.environ.get("API_KEY")
+base_url = "http://localhost:11434" if provider == "local" else "https://rapidrouter.ai/api"
+
+client = Anthropic(base_url=base_url, api_key=api_key)
 
 tools_list = [tool['definition'] for tool in TOOLS]
 
@@ -22,9 +32,19 @@ def run_agent(messages: list[MessageParam]):
             budget.steps = 0
             budget.tokens = 0
 
-        response = client.messages.create(model=MODEL, max_tokens=16000, messages=messages, tools=tools_list)
+        response = client.beta.messages.create(model=MODEL, max_tokens=16000, messages=messages, tools=tools_list, **CONTEX)
+
         messages.append({"role": "assistant", "content": response.content})
-        budget.count(response.usage.input_tokens + response.usage.output_tokens)
+        usage = response.usage
+        budget.count(usage.input_tokens + usage.output_tokens)
+
+        # provider reports cache hits in prompt_tokens_details.cached_tokens
+        details = (getattr(usage, "model_extra", None) or {}).get("prompt_tokens_details") or {}
+        cached = details.get("cached_tokens", 0)
+        saved = (getattr(usage, "model_extra", None) or {}).get("cost_without_cache")
+        cache_note = f" cached={cached}" if cached else ""
+        cost_note = f" | full_price=${saved}" if saved else ""
+        print(f"\t[usage] in={usage.input_tokens} out={usage.output_tokens}{cache_note}{cost_note}")
 
         for block in response.content:
             # if block.type == "thinking": print(f"\n[Reasoning] {block.thinking}")
@@ -47,7 +67,8 @@ def run_tools(content: list[ContentBlock]):
 
         try:
             output = run_tool(TOOLS, block.name, block.input)
-            results.append({"type": "tool_result", 'tool_use_id': block.id, 'content': output})
+            out_compaction = fit(output)
+            results.append({"type": "tool_result", 'tool_use_id': block.id, 'content': out_compaction})
         except Exception as e:
             results.append({"type": "tool_result", 'tool_use_id': block.id, 'content': f"error: {e}", 'is_error': True})
 
