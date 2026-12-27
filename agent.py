@@ -7,7 +7,7 @@ from anthropic.types import MessageParam, ToolResultBlockParam, ContentBlock # t
 
 from tools import run_tool
 from coding import TOOLS
-from context import CONTEX, fit
+from context import build_request_kwargs, fit
 from guardrails import gate, confirm, budget
 
 Models = {"qwen3:1.7b": "local", "qwen3.5:9b": "local", "hf/zai-org/glm-5.3-flash:wafer": "cloud"}
@@ -21,27 +21,87 @@ client = Anthropic(base_url=base_url, api_key=api_key)
 
 tools_list = [tool['definition'] for tool in TOOLS]
 
+MAX_CONSECUTIVE_ERRORS = 3  # give up on a turn after this many API failures in a row
+
+# request-level extras (compaction beta); caching is stamped per-block in stamp_cache()
+request_extras = build_request_kwargs(MODEL, provider)
+
+_last_stamp: int | None = None  # index of the message holding the breakpoint
+
+def stamp_cache(messages: list[MessageParam]) -> None:
+    """Single moving cache_control breakpoint on the last block of the newest
+    message so the growing conversation prefix stays cached across calls."""
+    global _last_stamp
+
+    # Move the breakpoint: strip the previous one so at most one exists per
+    # request (the API rejects more than 4 cache_control blocks).
+    if _last_stamp is not None and _last_stamp < len(messages) - 1:
+        prev = messages[_last_stamp]["content"]
+        for block in (prev if isinstance(prev, list) else []):
+            if isinstance(block, dict):
+                block.pop("cache_control", None)
+
+    _last_stamp = len(messages) - 1
+    last = messages[-1]
+    if isinstance(last["content"], str):      # plain user turn from harness.py
+        last["content"] = [{"type": "text", "text": last["content"],
+                            "cache_control": {"type": "ephemeral"}}]
+    elif last["content"]:                     # tool-result turn built by run_tools()
+        last["content"][-1]["cache_control"] = {"type": "ephemeral"}
+
+
+def feed_error(messages: list[MessageParam], text: str) -> None:
+    """Feed an exception back into the conversation so the model can read the
+    error and attempt to recover, instead of crashing the execution loop."""
+    last = messages[-1]
+    block = {"type": "text", "text": text}
+    if last["role"] == "user":
+        if isinstance(last["content"], str):
+            last["content"] = [{"type": "text", "text": last["content"]}, block]
+        else:
+            for b in last["content"]:   # keep a single moving cache breakpoint
+                if isinstance(b, dict):
+                    b.pop("cache_control", None)
+            last["content"].append(block)
+    else:
+        messages.append({"role": "user", "content": [block]})
+
 def run_agent(messages: list[MessageParam]):
     """Keeps on running the loop until the response is not a tool_use, and returns the final response."""
 
+    consecutive_errors = 0
     while True:
         if budget.spent():
             print(f"Budget exceeded: {budget}")
             if not confirm("Budget exceeded. Do you want to continue?"):
-                raise Exception("Session ended.")
+                print("Ending this turn - budget declined.")
+                return
             budget.steps = 0
             budget.tokens = 0
 
-        response = client.beta.messages.create(model=MODEL, max_tokens=16000, messages=messages, tools=tools_list, **CONTEX)
+        stamp_cache(messages)
+        try:
+            response = client.beta.messages.create(model=MODEL, max_tokens=16000, messages=messages, tools=tools_list, **request_extras)
+        except Exception as e:
+            consecutive_errors += 1
+            print(f"\t[API error {consecutive_errors}/{MAX_CONSECUTIVE_ERRORS}: {e}]")
+            if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+                print("Giving up on this turn after repeated API errors.")
+                return
+            feed_error(messages, f"API request failed: {e}\nRead the error and try to recover or adjust your approach.")
+            continue
+        consecutive_errors = 0
 
         messages.append({"role": "assistant", "content": response.content})
         usage = response.usage
         budget.count(usage.input_tokens + usage.output_tokens)
 
-        # provider reports cache hits in prompt_tokens_details.cached_tokens
-        details = (getattr(usage, "model_extra", None) or {}).get("prompt_tokens_details") or {}
-        cached = details.get("cached_tokens", 0)
-        saved = (getattr(usage, "model_extra", None) or {}).get("cost_without_cache")
+        # cache hits: Anthropic-style field first, OpenAI-style fallback
+        extra = getattr(usage, "model_extra", None) or {}
+        cached = getattr(usage, "cache_read_input_tokens", 0) or 0
+        if not cached:
+            cached = (extra.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+        saved = extra.get("cost_without_cache")
         cache_note = f" cached={cached}" if cached else ""
         cost_note = f" | full_price=${saved}" if saved else ""
         print(f"\t[usage] in={usage.input_tokens} out={usage.output_tokens}{cache_note}{cost_note}")
@@ -50,8 +110,14 @@ def run_agent(messages: list[MessageParam]):
             # if block.type == "thinking": print(f"\n[Reasoning] {block.thinking}")
             if block.type == "text": print(f"\nAI> {block.text}")
 
-        if response.stop_reason != "tool_use": return 
-        messages.append({"role": "user", "content": run_tools(response.content)})
+        if response.stop_reason != "tool_use": return
+        try:
+            results = run_tools(response.content)
+        except Exception as e:
+            print(f"\t[tool dispatch error: {e}]")
+            feed_error(messages, f"Tool dispatch failed: {e}\nRead the error and try a different approach.")
+            continue
+        messages.append({"role": "user", "content": results})
 
 def run_tools(content: list[ContentBlock]):
     results: list[ToolResultBlockParam] = []
@@ -70,6 +136,6 @@ def run_tools(content: list[ContentBlock]):
             out_compaction = fit(output)
             results.append({"type": "tool_result", 'tool_use_id': block.id, 'content': out_compaction})
         except Exception as e:
-            results.append({"type": "tool_result", 'tool_use_id': block.id, 'content': f"error: {e}", 'is_error': True})
+            results.append({"type": "tool_result", 'tool_use_id': block.id, 'content': fit(f"error: {e}"), 'is_error': True})
 
     return results
