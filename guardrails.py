@@ -1,8 +1,28 @@
 import json
+import os
 
 MAX_STEPS = 25
 MAX_TOKENS = 300_000
 ASK_FIRST = set(['write_file', 'edit_file', 'powershell_command'])
+
+def _load_gitignore() -> set[str]:
+    """Protected paths (secrets, caches, scratch files) synced from .gitignore."""
+    try:
+        with open('.gitignore', 'r', encoding='utf-8') as f:
+            return {line.strip() for line in f
+                    if line.strip() and not line.strip().startswith('#')}
+    except FileNotFoundError:
+        return set()
+
+DENY_READ = _load_gitignore()
+
+def _denied_path(path: str) -> str | None:
+    """Return the protected entry if any path component matches it, else None."""
+    parts = [p for p in os.path.normpath(path).replace('\\', '/').split('/') if p not in ('', '.')]
+    for part in parts:
+        if part in DENY_READ:
+            return part
+    return None
 
 class Budget:
     def __init__(self):
@@ -20,16 +40,26 @@ class Budget:
         return f"{self.steps}/{MAX_STEPS} steps and {self.tokens}/{MAX_TOKENS} tokens"
 budget = Budget()
 
-def gate(name, input):
-    if name not in ASK_FIRST: return 
-    if not confirm(f"Allow '{name}' '{json.dumps(input)}'?"):
+def gate(name, args):
+    if name == 'read_file':
+        denied = _denied_path(args.get('file_path', ''))
+        if denied:
+            return (f"Access denied: '{denied}' is protected (listed in .gitignore). "
+                    "Do not read its contents; ask the user for anything needed from it.")
+    if name not in ASK_FIRST: return
+    if not confirm(f"Allow '{name}' '{json.dumps(args)}'?"):
         return f"User denied the permission to execute '{name}'. Ask them what to do instead."
     
 
 def confirm(question:str) -> bool:
-    """Ask the user a yes/no question and return True for yes and False for no."""
+    """Ask the user a yes/no question and return True for yes and False for no.
+    Falls back to False (denied) on EOF/Ctrl+C instead of raising."""
     while True:
-        answer = input(f"{question} (y/n): ").strip().lower()
+        try:
+            answer = input(f"{question} (y/n): ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
         if answer in ['y', 'yes']:
             return True
         elif answer in ['n', 'no']:
