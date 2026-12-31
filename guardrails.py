@@ -46,6 +46,14 @@ def gate(name, args):
         if denied:
             return (f"Access denied: '{denied}' is protected (listed in .gitignore). "
                     "Do not read its contents; ask the user for anything needed from it.")
+    if name == 'powershell_command':
+        # PowerShell can read any file, so the read_file deny-list is only
+        # enforced if the command text is also checked against it.
+        hit = _denied_path(args.get('command', ''))
+        if hit:
+            if not confirm(f"WARNING: command references protected path '{hit}'. Allow anyway?"):
+                return (f"User denied a command referencing protected path '{hit}'. "
+                        "Do not attempt to read protected files; ask the user instead.")
     if name not in ASK_FIRST: return
     if not confirm(f"Allow '{name}' '{json.dumps(args)}'?"):
         return f"User denied the permission to execute '{name}'. Ask them what to do instead."
