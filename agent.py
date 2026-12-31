@@ -9,6 +9,7 @@ from tools import run_tool
 from coding import TOOLS
 from context import build_request_kwargs, fit
 from guardrails import gate, confirm, budget
+from system_prompt import build_system_prompt
 
 Models = {"qwen3:1.7b": "local", "qwen3.5:9b": "local", "hf/zai-org/glm-5.3-flash:wafer": "cloud"}
 MODEL = "hf/zai-org/glm-5.3-flash:wafer"  # switch models
@@ -20,6 +21,8 @@ base_url = "http://localhost:11434" if provider == "local" else "https://rapidro
 client = Anthropic(base_url=base_url, api_key=api_key)
 
 tools_list = [tool['definition'] for tool in TOOLS]
+
+SYSTEM_PROMPT = build_system_prompt()  # static per session: stable prefix for caching
 
 MAX_CONSECUTIVE_ERRORS = 3  # give up on a turn after this many API failures in a row
 
@@ -81,7 +84,7 @@ def run_agent(messages: list[MessageParam]):
 
         stamp_cache(messages)
         try:
-            response = client.beta.messages.create(model=MODEL, max_tokens=16000, messages=messages, tools=tools_list, **request_extras)
+            response = client.beta.messages.create(model=MODEL, max_tokens=16000, messages=messages, tools=tools_list, system=SYSTEM_PROMPT, **request_extras)
         except Exception as e:
             consecutive_errors += 1
             print(f"\t[API error {consecutive_errors}/{MAX_CONSECUTIVE_ERRORS}: {e}]")
