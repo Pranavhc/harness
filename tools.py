@@ -1,4 +1,7 @@
 def tool(name, description, fields, run):
+    required = [key for key, spec in fields.items() if not spec.get("optional")]
+    for spec in fields.values():
+        spec.pop("optional", None)  # harness-internal flag, not part of the JSON schema
     return {
         'definition': {
             "name": name,
@@ -6,7 +9,7 @@ def tool(name, description, fields, run):
             "input_schema": {
                 "type": "object",
                 "properties": fields,
-                "required": list(fields.keys())
+                "required": required
             }
         },
         'run': run
